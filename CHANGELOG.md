@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- gVCF uploads are reduced to their variant records before sorting and VEP: reference
+  blocks (`<NON_REF>` / `<*>`) are dropped, the unobserved `<NON_REF>` allele is trimmed
+  from variant lines, and hom-ref / no-call records are removed. A 3.2 GB whole-genome
+  gVCF previously ran VEP for 32 h (5% done, one warning per skipped block) before
+  pushing the host into swap. Plain VCFs are unchanged.
 - VEP runs locally with an offline cache by default (`vep.mode: local`). Nothing is sent
   to external services, and there is no silent fallback to Ensembl's public database:
   a missing cache or a VEP error now raises instead of producing an unannotated file.
