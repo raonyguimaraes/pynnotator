@@ -172,3 +172,42 @@ def test_config_local_overrides(tmp_path):
     merged = settings._merge(base, over)
     assert merged['vep'] == {'mode': 'local', 'cores': 2, 'cache_dir': '/data/vep'}
     assert merged['databases']['clinvar'] == '/data/clinvar.vcf.gz'
+
+
+UNDECLARED_VCF = """##fileformat=VCFv4.2
+##ALT=<ID=NON_REF,Description="leftover from GenotypeGVCFs">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Depth">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##contig=<ID=1>
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1
+1\t100\t.\tA\tG\t50\tPASS\tDP=10;DB;OLD_TAG=x\tGT:XX\t0/1:3
+1\t200\t.\tAT\tA\t50\tPASS\tDP=12\tGT\t1/1
+"""
+
+
+def test_declare_missing_tags(tmp_path):
+    from pynnotator.helpers import sanity_check
+    src = tmp_path / 'in.vcf'
+    src.write_text(UNDECLARED_VCF)
+    dst = tmp_path / 'out.vcf'
+    added = sanity_check.declare_missing_tags(str(src), str(dst))
+    assert added == [('FORMAT', 'XX'), ('INFO', 'DB'), ('INFO', 'OLD_TAG')]
+    text = dst.read_text()
+    assert '##INFO=<ID=DB,Number=0,Type=Flag' in text
+    assert '##INFO=<ID=OLD_TAG,Number=.,Type=String' in text
+    assert src.read_text() == UNDECLARED_VCF  # input untouched
+    assert sanity_check.declare_missing_tags(str(dst), str(tmp_path / 'x.vcf')) == []
+
+
+def test_var_type_survives_undeclared_tags(tmp_path):
+    """Sample 43 (2026-11): undeclared INFO tags made cyvcf2 refuse every record."""
+    from pynnotator.helpers import sanity_check
+    src = tmp_path / 'in.vcf'
+    src.write_text(UNDECLARED_VCF)
+    fixed = tmp_path / 'fixed.vcf'
+    sanity_check.declare_missing_tags(str(src), str(fixed))
+    out = tmp_path / 'out.vcf'
+    var_type.annotate(str(fixed), str(out))
+    records = [l for l in out.read_text().splitlines() if not l.startswith('#')]
+    assert len(records) == 2
+    assert 'VARTYPE=SNP' in records[0] and 'DB' in records[0]

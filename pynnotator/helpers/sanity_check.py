@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 import shlex
 import subprocess
 from datetime import datetime
@@ -32,6 +33,64 @@ def is_gvcf(vcf_file, max_header_lines=10000):
             if line.startswith(GVCF_HEADER_MARKERS):
                 return True
     return False
+
+
+def _undeclared_tags(vcf_file):
+    """INFO/FORMAT tags used by records but missing from the header.
+
+    Returns {('INFO'|'FORMAT', tag): is_flag}. htslib marks a record that uses
+    an undeclared tag as broken, and cyvcf2's Writer then refuses it, so the
+    var_type step died after writing only the header (2026-11, sample 43: a
+    pre-annotated GATK/SnpSift VCF using DB, VARTYPE, p3_1000G_OLD_VARIANT).
+    """
+    declared = {'INFO': set(), 'FORMAT': set()}
+    used = {}
+    with open(vcf_file, errors='replace') as fh:
+        for line in fh:
+            if line.startswith('##'):
+                m = re.match(r'##(INFO|FORMAT)=<ID=([^,>]+)', line)
+                if m:
+                    declared[m.group(1)].add(m.group(2))
+                continue
+            if line.startswith('#'):
+                continue
+            cols = line.rstrip('\n').split('\t', 9)
+            if len(cols) > 7 and cols[7] not in ('', '.'):
+                for kv in cols[7].split(';'):
+                    if not kv:
+                        continue
+                    key, has_value = kv.split('=', 1)[0], '=' in kv
+                    if key not in declared['INFO']:
+                        k = ('INFO', key)
+                        used[k] = used.get(k, True) and not has_value
+            if len(cols) > 8:
+                for key in cols[8].split(':'):
+                    if key and key not in declared['FORMAT']:
+                        used[('FORMAT', key)] = False
+    return used
+
+
+def declare_missing_tags(vcf_file, out_file):
+    """Copy vcf_file to out_file with header lines for undeclared INFO/FORMAT tags.
+
+    Returns the list of tags added; writes nothing when there are none.
+    """
+    missing = _undeclared_tags(vcf_file)
+    if not missing:
+        return []
+    lines = []
+    for (kind, key), is_flag in sorted(missing.items()):
+        number, vtype = ('0', 'Flag') if is_flag else ('.', 'String')
+        lines.append('##%s=<ID=%s,Number=%s,Type=%s,Description="Undeclared in input VCF; added by pynnotator">\n'
+                     % (kind, key, number, vtype))
+    with open(vcf_file, errors='replace') as src, open(out_file, 'w') as dst:
+        for line in src:
+            if lines and line.startswith('#CHROM'):
+                dst.writelines(lines)
+                lines = []
+            dst.write(line)
+    print('Declared tags missing from the VCF header:', ', '.join('%s/%s' % k for k in sorted(missing)))
+    return sorted(missing)
 
 
 class Sanity_check(object):
@@ -67,11 +126,18 @@ class Sanity_check(object):
     def check(self):
         out = 'sanity_check/sorted.vcf'
         src = self.vcf_file
+        tmp_files = []
+        # Before anything htslib-based (bcftools, cyvcf2) reads the file.
+        declared = 'sanity_check/declared.vcf'
+        if declare_missing_tags(src, declared):
+            src = declared
+            tmp_files.append(declared)
         if is_gvcf(src):
             src = self.strip_gvcf(src)
+            tmp_files.append(src)
         call('vcf-sort %s > %s' % (shlex.quote(src), out), shell=True)
-        if src != self.vcf_file:
-            os.remove(src)
+        for path in tmp_files:
+            os.remove(path)
 
 
 if __name__ == '__main__':
