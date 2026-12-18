@@ -126,7 +126,7 @@ def test_local_vep_runs_offline_and_fails_loudly(tmp_path, monkeypatch):
     from pynnotator import settings
     from pynnotator.helpers import vep
     monkeypatch.chdir(tmp_path)
-    (tmp_path / 'cache').mkdir()
+    (tmp_path / 'cache' / 'homo_sapiens' / ('%s_GRCh38' % settings.vep_release)).mkdir(parents=True)
     monkeypatch.setattr(settings, 'vep_cache_dir', str(tmp_path / 'cache'))
     seen = {}
 
@@ -211,3 +211,52 @@ def test_var_type_survives_undeclared_tags(tmp_path):
     records = [l for l in out.read_text().splitlines() if not l.startswith('#')]
     assert len(records) == 2
     assert 'VARTYPE=SNP' in records[0] and 'DB' in records[0]
+
+
+def _fake_vep(tmp_path, monkeypatch, assemblies, clinvar_cfg, build):
+    from pynnotator import settings
+    from pynnotator.helpers import vep
+    import argparse
+    monkeypatch.chdir(tmp_path)
+    for a in assemblies:
+        (tmp_path / 'cache' / 'homo_sapiens' / ('%s_%s' % (settings.vep_release, a))).mkdir(parents=True)
+    monkeypatch.setattr(settings, 'vep_cache_dir', str(tmp_path / 'cache'))
+    monkeypatch.setattr(settings, '_clinvar_cfg', clinvar_cfg)
+    seen = {}
+
+    def fake_call(cmd, **kwargs):
+        seen['cmd'] = cmd
+        return 2
+    monkeypatch.setattr(vep.subprocess, 'call', fake_call)
+    vcf = tmp_path / 'in.vcf'
+    vcf.write_text('##fileformat=VCFv4.2\n')
+    return vep.Vep(argparse.Namespace(vcf_file=str(vcf), build=build)), seen
+
+
+def test_missing_assembly_cache_fails_with_clear_message(tmp_path, monkeypatch):
+    v, seen = _fake_vep(tmp_path, monkeypatch, ['GRCh38'], None, 'hg19')
+    with pytest.raises(RuntimeError, match='No VEP cache for GRCh37'):
+        v.run()
+    assert seen == {}
+
+
+@pytest.mark.parametrize('build, expected', [('hg38', 'cv38.vcf.gz'), ('hg19', 'cv37.vcf.gz')])
+def test_clinvar_is_picked_per_build(tmp_path, monkeypatch, build, expected):
+    for name in ('cv38.vcf.gz', 'cv37.vcf.gz'):
+        (tmp_path / name).write_text('')
+    cfg = {'hg38': str(tmp_path / 'cv38.vcf.gz'), 'hg19': str(tmp_path / 'cv37.vcf.gz')}
+    v, seen = _fake_vep(tmp_path, monkeypatch, ['GRCh38', 'GRCh37'], cfg, build)
+    with pytest.raises(RuntimeError, match='VEP exited'):
+        v.run()
+    custom = [c for c in seen['cmd'] if ',clinvar,' in str(c)]
+    assert len(custom) == 1 and expected in custom[0]
+
+
+def test_single_clinvar_path_is_not_used_for_other_build(tmp_path, monkeypatch):
+    from pynnotator import settings
+    (tmp_path / 'cv38.vcf.gz').write_text('')
+    v, seen = _fake_vep(tmp_path, monkeypatch, ['GRCh38', 'GRCh37'], str(tmp_path / 'cv38.vcf.gz'), 'hg19')
+    assert settings.BUILD == 'hg38'
+    with pytest.raises(RuntimeError, match='VEP exited'):
+        v.run()
+    assert not any(',clinvar,' in str(c) for c in seen['cmd'])
