@@ -20,7 +20,8 @@ class Vep(object):
     def __init__(self, args=None):
 
         self.args = args
-        self.build = 'GRCh38' if getattr(args, 'build', 'hg38') == 'hg38' else 'GRCh37'
+        self.ucsc_build = getattr(args, 'build', None) or 'hg38'
+        self.build = 'GRCh38' if self.ucsc_build == 'hg38' else 'GRCh37'
 
         self.vcffile = args.vcf_file
         self.filename = os.path.splitext(os.path.basename(str(self.vcffile)))[0]
@@ -93,6 +94,12 @@ class Vep(object):
             raise RuntimeError('VEP cache not found (vep.cache_dir = %r). Install the cache, '
                                'or set vep.mode: rest in config.yaml to use Ensembl REST '
                                'explicitly.' % settings.vep_cache_dir)
+        assembly_cache = os.path.join(settings.vep_cache_dir, 'homo_sapiens',
+                                      '%s_%s' % (settings.vep_release, self.build))
+        if not os.path.isdir(assembly_cache):
+            # Fail before VEP with a message that names the problem (VEP's own is buried in vep.log).
+            raise RuntimeError('No VEP cache for %s (expected %s): this server cannot annotate %s VCFs '
+                               'until that cache is installed.' % (self.build, assembly_cache, self.build))
         cmd += ['--cache', '--dir', settings.vep_cache_dir, '--offline']
 
         for plugin in settings.vep_plugins:
@@ -101,8 +108,11 @@ class Vep(object):
         if settings.gnomad_file and os.path.exists(settings.gnomad_file):
             cmd += ['--custom', '%s,gnomad,vcf,exact,0,AF,AF_popmax,AF_male,AF_female' % settings.gnomad_file]
 
-        if settings.clinvar_file and os.path.exists(settings.clinvar_file):
-            cmd += ['--custom', '%s,clinvar,vcf,exact,0,CLNSIG,CLNREVSTAT,CLNDN' % settings.clinvar_file]
+        clinvar = settings.clinvar_for(self.ucsc_build)
+        if clinvar and os.path.exists(clinvar):
+            cmd += ['--custom', '%s,clinvar,vcf,exact,0,CLNSIG,CLNREVSTAT,CLNDN' % clinvar]
+        else:
+            print('No ClinVar file configured for %s; skipping ClinVar annotation' % self.ucsc_build)
 
         # chr-prefix synonyms so UCSC-style chrN matches Ensembl numeric cache
         _syn = os.path.join(settings.vep_cache_dir, 'chr_synonyms.txt') if settings.vep_cache_dir else None
